@@ -30,6 +30,7 @@ class Coros:
     def __init__(self, account, password, is_only_running=False):
         self.account = account
         self.password = password
+        self.is_only_running = is_only_running
         self.headers = None
         self.req = None
 
@@ -64,20 +65,24 @@ class Coros:
                 "accesstoken": access_token,
                 "cookie": f"CPL-coros-region=2; CPL-coros-token={access_token}",
             }
-            self.is_only_running = is_only_running
             self.req = httpx.AsyncClient(timeout=TIME_OUT, headers=self.headers)
         await client.aclose()
 
     async def init(self):
         await self.login()
 
-    async def fetch_activity_ids_types(self, only_run):
+    async def fetch_activity_ids_types(self, only_run, start_day=None):
         page_number = 1
         all_activities_ids_types = []
 
         mode_list_str = "100,101,102,103" if only_run else ""
+        start_day_param = f"&startDay={start_day}" if start_day else ""
+        start_day_int = int(start_day) if start_day else None
         while True:
-            url = f"{COROS_URL_DICT.get('ACTIVITY_LIST')}?&modeList={mode_list_str}&pageNumber={page_number}&size=20"
+            url = (
+                f"{COROS_URL_DICT.get('ACTIVITY_LIST')}?&modeList={mode_list_str}"
+                f"{start_day_param}&pageNumber={page_number}&size=20"
+            )
             response = await self.req.get(url)
             data = response.json()
             activities = data.get("data", {}).get("dataList", None)
@@ -88,6 +93,13 @@ class Coros:
                 sport_type = activity["sportType"]
                 if label_id is None:
                     continue
+                act_date = activity.get("date")
+                if start_day_int is not None and act_date is not None:
+                    try:
+                        if int(act_date) < start_day_int:
+                            continue
+                    except (TypeError, ValueError):
+                        pass
                 all_activities_ids_types.append([label_id, sport_type])
 
             page_number += 1
@@ -142,12 +154,14 @@ def get_downloaded_ids(folder):
     return [i.split(".")[0] for i in os.listdir(folder) if not i.startswith(".")]
 
 
-async def download_and_generate(account, password, only_run, file_type):
+async def download_and_generate(account, password, only_run, file_type, start_day=None):
     folder = FOLDER_DICT[file_type]
     downloaded_ids = get_downloaded_ids(folder)
-    coros = Coros(account, password)
+    coros = Coros(account, password, is_only_running=only_run)
     await coros.init()
-    activity_infos = await coros.fetch_activity_ids_types(only_run=only_run)
+    activity_infos = await coros.fetch_activity_ids_types(
+        only_run=only_run, start_day=start_day
+    )
     activity_ids = [i[0] for i in activity_infos]
     activity_types = [i[1] for i in activity_infos]
     activity_id_type_dict = dict(zip(activity_ids, activity_types))
@@ -210,6 +224,12 @@ if __name__ == "__main__":
         default="fit",
         help="to download personal documents or ebook",
     )
+    parser.add_argument(
+        "--start-date",
+        dest="start_date",
+        default=None,
+        help="only sync activities on or after YYYY-MM-DD (or YYYYMMDD)",
+    )
     options = parser.parse_args()
 
     account = options.account
@@ -217,8 +237,11 @@ if __name__ == "__main__":
     is_only_running = options.only_run
     file_type = options.download_file_type
     file_type = file_type if file_type in ["gpx", "tcx", "fit"] else "fit"
+    start_day = options.start_date.replace("-", "") if options.start_date else None
     encrypted_pwd = hashlib.md5(password.encode()).hexdigest()
 
     asyncio.run(
-        download_and_generate(account, encrypted_pwd, is_only_running, file_type)
+        download_and_generate(
+            account, encrypted_pwd, is_only_running, file_type, start_day=start_day
+        )
     )
